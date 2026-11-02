@@ -1,20 +1,17 @@
 # Efficient Video Diffusion Generation — Related Work 목록
 
-**50편** · 서지 확인: **2026-10-26** · 분류 정리: **2026-10-31**
+**핵심 비교 32편 · 배경 13편** · 서지 확인: **2026-10-26** · 분류 정리: **2026-11-02**
 
-| 분류 | 실제로 줄이거나 바꾸는 계산 |
+계산 재사용·선택적 계산과 여러 번 생성하는 전체 비용을 중심으로 정리했다. 생성기 자체의 가속은 배경으로 요약한다.
+
+| 분류 | 비교할 효율화 대상 |
 |---|---|
 | **1. Step 사이 출력 재사용·예측** | 과거 feature로 현재 attention·블록·denoiser 계산 대체 |
-| **2. Attention 연결·토큰 축소** | 현재 attention의 연결·입력 토큰 수 및 희소 패턴 구성 비용 축소 |
-| **3. 소수 step 생성** | 적은 denoiser 호출로 영상을 완성하도록 학습 |
-| **4. 자기회귀·스트리밍** | frame/chunk를 순서대로 생성하고 과거 문맥의 KV 재사용 |
-| **5. 저정밀 연산·양자화** | 연산·저장에 쓰는 비트 수 축소 |
-| **6. 모델·latent 크기 축소** | 실행하는 신경망 또는 처리하는 영상 표현을 축소 |
-| **7. 다중 GPU 실행** | 계산을 여러 GPU에 분배하고 통신 대기 축소 |
-| **8. 여러 효율화 기법 결합** | 서로 다른 계산 위치의 가속을 함께 설계 |
-| **9. 후보 탐색 비용 축소** | 여러 seed를 생성·평가·선택하는 전체 예산 축소 |
+| **2. Attention 연결·토큰 축소** | 현재 계산할 연결·token을 선택하거나 병합 |
+| **3. 후보 탐색 비용 축소** | 여러 후보를 생성·평가·선택하는 전체 예산 |
+| **4. 기타 생성기 가속 — 배경** | 소수 step 생성·양자화·모델/latent 축소와 이들의 결합 |
 
-각 논문은 **주된 효율화 방식에 한 번만 배치**했다. 부가 기법과 변형은 해당 논문의 설명에 표시한다.
+각 논문은 **주된 효율화 방식에 한 번만 배치**했다. 결합 기법은 해당 행에 표시한다.
 
 - **논문 표기:** `ICLR'25 PAB (2408)` = accept · 짧은 제목 · arXiv v1 공개 연월. `(x)`는 확인한 accept가 없다는 뜻이며, `WS`는 워크숍, `TC`는 Technical Communications다.
 - **학습 표기:** Training-free의 `O`는 추가 신경망 학습 없음, 외부 모델·비디오 모델 학습의 `O`는 사용·학습 있음을 뜻한다. 사전 통계·보정·검색은 별도 표기했으며, 상세 판정 기준은 문서 끝에 정리했다.
@@ -40,6 +37,7 @@
 |                                             | [ICCV'25](https://openaccess.thecvf.com/content/ICCV2025/papers/Liu_From_Reusing_to_Forecasting_Accelerating_Diffusion_Models_with_TaylorSeers_ICCV_2025_paper.pdf) **[TaylorSeer (2503)](https://arxiv.org/abs/2503.06923)**      | O             | X            | X         | 선택한 층의 중간 feature                         | 과거 feature의 유한차분으로 Taylor 외삽                   |
 |                                             | [ICLR'26](https://proceedings.iclr.cc/paper_files/paper/2026/hash/b67c77f8db8b991d73d6f2e16f491840-Abstract-Conference.html) **[HiCache (2508)](https://arxiv.org/abs/2508.16984)**                                                | O             | X            | X         | 중간 feature의 예측식                           | Taylor 예측을 scaled Hermite 예측으로 교체              |
 | **Token별 선택**<br>일부만 갱신하고 나머지 출력 재사용        | [ICLR'26](https://proceedings.iclr.cc/paper_files/paper/2026/hash/921ac785fa9edc73cacaf2664f43d234-Abstract-Conference.html) **[Astraea (2506)](https://arxiv.org/abs/2506.05096)**                                                | O (검색)        | X            | X         | attention·MLP의 token 출력                   | 중요 token만 attention·MLP 출력 갱신, 나머지는 cache      |
+| **재사용 + 희소화**<br>step·CFG 출력 재사용과 window attention 결합 | [NeurIPS'24](https://proceedings.neurips.cc/paper_files/paper/2024/file/0267925e3c276e79189251585b4100bf-Paper-Conference.pdf) **[DiTFastAttn (2406)](https://arxiv.org/abs/2406.08552)**                                               | O (검색)        | X                                                      | X              | attention의 공간·step·CFG 분기 중복                  | window attention + 잔차 보상·step/CFG 간 출력 재사용        |
 
 ### TeaCache
 
@@ -193,6 +191,16 @@
 
 **Method 근거:** [본문 §3.2–3.3, Eq.4–7, Figure 3; 부록 self-attention pseudocode](https://arxiv.org/html/2506.05096v4)
 
+### DiTFastAttn
+
+- **효율화 위치:** **attention 연산 내부, denoising step 사이, CFG 두 branch 사이.**
+
+- **기존 계산 → 대체 방식:** 매 step의 full attention을 세 방식으로 줄인다. **WA-RS**는 기준 step에서 `full attention 출력 − window attention 출력`을 저장한 뒤, 이후에는 현재 window attention만 새로 계산하고 저장한 차이를 더한다. **AST**는 선택된 layer의 attention 출력 전체를 앞선 step에서 가져오고, **ASC**는 conditional branch의 attention 출력을 unconditional branch에 재사용한다. 이는 attention을 대체하는 것으로 MLP와 diffusion step 전체를 삭제하는 것은 아니다.
+
+- **판단 기준·학습/준비:** 학습 없이 calibration에서 layer·step별 후보 조합을 시험한다. 압축 전후 모델 출력 오차가 임계값 아래인 후보 중 계산을 가장 많이 줄이는 것을 greedy하게 선택하며, 허용되지 않는 위치는 full attention을 유지한다. WA-RS에는 residual 갱신 step이 필요하다.
+
+**Method 근거:** [본문 §3.2–3.5, Eq.1–2, Algorithm 1](https://arxiv.org/html/2406.08552v2)
+
 ## 2. Attention 연결·토큰 축소
 
 **어떤 Q–K 연결이나 token을 계산할지**를 바꾼다. 연결 선택, token 병합, 패턴·배정 재사용을 구분했다. LiteAttention·HVA가 step 사이에 재사용하는 것은 출력 feature가 아니라 **계산할 위치를 정하는 정보**다.
@@ -213,6 +221,7 @@
 | **Token 병합**<br>비슷한 token을 합쳐 입력 수 축소 | [ICCV'25](https://openaccess.thecvf.com/content/ICCV2025/papers/Wu_Importance-Based_Token_Merging_for_Efficient_Image_and_Video_Generation_ICCV_2025_paper.pdf) **[Importance Token Merging (2411)](https://arxiv.org/abs/2411.16720)** | O             | X                                                      | X              | 선택한 layer에 들어가는 token 수                       | 중요 token을 보존하며 유사 token 병합 후 출력 복원                |
 | **패턴·배정 재사용**<br>이전 step의 mask·cluster 배정 활용 | (x) **[LiteAttention (2511)](https://arxiv.org/abs/2511.11062)**                                                                                                                                                                        | O (보정)        | X                                                      | X              | attention tile의 생략 mask를 step 간 재사용           | 작은 기여도의 attention tile을 표시하고 skip-mask 재사용        |
 |  | [NeurIPS'26](https://neurips.cc/virtual/2026/poster/153122) **[HVA (2607)](https://arxiv.org/abs/2607.03012)**                                                                                                                          | O             | X                                                      | X              | sparse attention용 clustering·GPU tile 낭비      | local clustering·불안정 token만 재배정·GPU tile 낭비 축소    |
+| **희소화 + 소수 step**<br>frame 연결 희소화와 step 증류 결합 | [ICML'25 WS](https://haozhang.ai/publication/) **[Efficient-vDiT (2502)](https://arxiv.org/abs/2502.06155)**                                                                                                                            | X             | O — 학습: dense teacher                                  | O              | sampling step 수 + frame 간 Q–K 연결              | 소수 step 증류 + frame 연결 희소화·재증류                     |
 
 ### Sliding Tile Attention / STA
 
@@ -360,252 +369,6 @@
 
 **Method 근거:** [본문 §2, §4.1–4.3, Eq.5–10, Algorithm 1](https://arxiv.org/html/2607.03012)
 
-## 3. 소수 step 생성
-
-**전체 denoiser를 호출하는 횟수**를 줄이도록 모델을 학습한다. 아래 소분류의 차이는 호출 수를 줄이는 위치가 아니라 **적은 호출에서도 품질을 유지하는 학습 목표**다. 6번의 작은 모델 만들기와 달리 teacher·student의 신경망 크기가 같아도 가속된다.
-
-| 소분류 · 구분 기준 | 논문 | Training-free | 외부 모델 사용 | 비디오 모델 학습 | 효율화 위치 | 효율화 방법 |
-|---|---|---|---|---|---|---|
-| **Consistency**<br>noise 수준 간 clean 예측을 일치시킴 | (x) **[VideoLCM (2312)](https://arxiv.org/abs/2312.09109)** | X | O — 학습: diffusion teacher·EMA target | O | denoiser 호출 수·CFG 분기 | consistency 증류로 denoiser 호출 수·CFG 이중 평가 축소 |
-|  | [SIGGRAPH Asia'24 TC](https://github.com/G-U-N/AnimateLCM) **[AnimateLCM (2402)](https://arxiv.org/abs/2402.00769)** | X | O — 학습: image/video teacher | O | 공간·motion 모듈을 포함한 denoiser 호출 수 | 공간·motion consistency를 분리 학습해 소수 step 생성 |
-| **Consistency + reward**<br>학습 중 reward로 품질 보완 | [NeurIPS'24](https://papers.nips.cc/paper/2024/file/8a57aa8e8b57e64a42e95f7dceb0adb9-Paper-Conference.pdf) **[T2V-Turbo (2405)](https://arxiv.org/abs/2405.18750)** | X | O — 학습: teacher·image/video reward | O (LoRA) | denoiser 호출 수 | reward로 품질을 보완한 consistency 증류 |
-|  | [ICLR'25](https://proceedings.iclr.cc/paper_files/paper/2025/file/e68af7d8a44bc1964f6be4de464e38f9-Paper-Conference.pdf) **[T2V-Turbo-v2 (2410)](https://arxiv.org/abs/2410.05677)** | X | O — 학습: teacher·image/video reward | O | denoiser 호출 수·motion guidance | motion guidance와 reward를 소수 step student에 증류 |
-| **Consistency + DMD**<br>학생 생성 분포를 teacher 쪽으로 보정 | [ICLR'26](https://proceedings.iclr.cc/paper_files/paper/2026/hash/0534abc9e6db91683d82186ef0d68202-Abstract-Conference.html) **[rCM (2510)](https://arxiv.org/abs/2510.08431)** | X | O — 학습: teacher·fake-score | O | denoiser 호출 수 | continuous-time consistency + DMD 정규화로 1–4회 생성 |
-| **Adversarial**<br>전체 clip을 1회 생성하도록 학습 | [NeurIPS'24](https://proceedings.neurips.cc/paper_files/paper/2024/file/bb80772833b5e7ce85321a4fb50a66e7-Paper-Conference.pdf) **[SF-V (2406)](https://arxiv.org/abs/2406.04324)** | X | O — 학습: discriminator | O | 전체 clip 생성에 필요한 denoiser 호출을 1회로 | adversarial·reconstruction 학습으로 전체 clip을 1회 생성 |
-
-### VideoLCM
-
-- **효율화 위치:** 전체 video denoiser의 반복 호출 수, CFG의 조건·무조건 이중 평가
-
-- **기존 계산 → 대체 방식:** 기존에는 같은 video latent 전체에 denoiser를 수십 번 적용하며 조금씩 noise를 제거한다 → noisy latent를 곧바로 clean latent 쪽으로 보내는 consistency predictor를 학습하여 T2V에서는 4–6번 평가한다. 학생의 한 번 평가에는 기존 공간·시간 모듈이 그대로 들어가며, 특정 layer/attention을 건너뛰는 방식은 아니다.
-
-- **판단 기준·학습/준비:** Teacher와 같은 구조·가중치로 초기화한 학생 전체를 학습한다. Teacher의 CFG+DDIM으로 만든 인접 ODE 지점에서 학생과 EMA target의 clean 예측을 맞추며, 고정 guidance를 증류하므로 추론에서는 CFG용 두 번째 denoiser 평가도 필요 없다.
-
-**Method 근거:** [§3.1–3.2, Eqs. 2–5; §4.1](https://arxiv.org/html/2312.09109#S3)
-
-### AnimateLCM
-
-- **효율화 위치:** video denoising 반복 수; 공간·motion 가속 모듈의 학습 분리
-
-- **기존 계산 → 대체 방식:** 이미지 LDM과 temporal motion module로 구성된 video model을 긴 sampling loop로 호출한다 → image consistency acceleration을 먼저 학습하고 temporal motion acceleration을 추가하여, 결합된 video consistency model을 소수 step으로 실행한다. 공간 연산과 시간 연산을 추론 중 번갈아 생략하는 것이 아니라, 둘을 함께 수행하는 denoiser의 호출 횟수를 줄인다.
-
-- **판단 기준·학습/준비:** 일반 이미지로 image acceleration LoRA를 학습한 뒤 video로 motion acceleration을 학습한다. 개인화 style은 별도 이미지 데이터로 배운 weight residual과 가속 residual을 원래 가중치에 합치므로, 별도 style model을 매 step 추가 실행하지 않고 개인화 video dataset도 요구하지 않는다.
-
-**Method 근거:** [§3.1–3.2, Fig. 1](https://arxiv.org/html/2402.00769#S3)
-
-### T2V-Turbo
-
-- **효율화 위치:** 전체 video denoiser의 sampling loop
-
-- **기존 계산 → 대체 방식:** Teacher가 50-step에 걸쳐 video latent를 갱신한다 → consistency student가 4–8-step으로 생성한다. 각 step의 denoiser 계산량은 teacher와 동일하며, 속도 이득은 호출 수 감소에서 나온다.
-
-- **판단 기준·학습/준비:** Teacher 가중치로 초기화한 학생의 LoRA만 consistency loss와 image-text/video-text reward로 학습한 뒤 가중치에 병합한다. Reward는 학습 중 이미 얻은 한 번의 clean 예측을 VAE decode하여 계산하는 품질 지도 신호이며, 추론에서 reward model을 실행하거나 reward에 따라 step을 조기 종료하는 방법은 아니다.
-
-**Method 근거:** [§2; §3.1–3.3; §4 도입부](https://arxiv.org/html/2405.18750#S3)
-
-### T2V-Turbo-v2
-
-- **효율화 위치:** consistency student의 sampling loop; 비싼 motion guidance의 사전 증류
-
-- **기존 계산 → 대체 방식:** 긴 teacher sampling 및 reference-video motion guidance 계산을, 그 효과를 배운 consistency student의 소수 step 생성으로 대체한다. 구체적으로 reference video의 temporal attention으로 만든 motion energy의 gradient를 teacher ODE solver에 반영하고 그 이동 결과를 학생의 target으로 삼으므로, 추론 때 reference video의 DDIM inversion이나 motion-energy 역전파를 반복하지 않는다.
-
-- **판단 기준·학습/준비:** VideoCrafter2를 consistency loss와 image/video reward로 post-train하며, inversion·teacher target은 학습 전 계산한다. Dataset/reward/guidance 설계는 적은 step의 품질을 개선하는 요소이고 독립적인 연산 pruning은 아니다; 대표 VBench 표는 **16-step** 결과다.
-
-**Method 근거:** [§3.1–3.2, Eqs. 8–11; §4.1 Table 1](https://arxiv.org/html/2410.05677#S3)
-
-### rCM
-
-- **효율화 위치:** 전체 denoiser의 평가 횟수
-
-- **기존 계산 → 대체 방식:** Teacher의 긴 probability-flow ODE 적분을, noisy latent에서 clean endpoint를 예측하는 continuous-time consistency student의 1–4회 평가로 대체한다. 여러 step을 쓸 때에는 clean 예측에 다음 noise level의 noise를 더해 다시 student를 평가하며, attention 연결이나 token 수를 줄이는 방식은 아니다.
-
-- **판단 기준·학습/준비:** Continuous-time consistency loss와 DMD score regularization을 **동시에** 최적화하여 소수 step의 세부·시간 품질을 보완하고 fake-score network도 학습한다. JVP는 consistency의 시간 미분을 계산하는 **학습 연산**이며, 논문의 attention JVP kernel·고정밀 time embedding은 이를 안정적으로 훈련하기 위한 장치다.
-
-**Method 근거:** [§3.1–3.2; §4.1–4.2, Eqs. 6–7](https://arxiv.org/html/2510.08431#S4)
-
-### SF-V
-
-- **효율화 위치:** image-to-video UNet의 전체 denoising loop
-
-- **기존 계산 → 대체 방식:** SVD가 입력 이미지 조건 아래 noisy video latent를 반복 갱신한다 → 같은 이미지 조건과 noise에서 전체 clip의 clean latent를 **한 번의 generator forward**로 예측한 뒤 VAE decode한다. 한 번에 한 frame씩 생성하는 autoregressive 방식이 아니라, 한 번의 video denoiser 실행으로 clip을 만드는 방식이다.
-
-- **판단 기준·학습/준비:** 사전학습 SVD로 generator와 discriminator backbone을 초기화하고 reconstruction+adversarial loss로 generator를 학습한다. Discriminator는 frozen UNet encoder의 각 downsampling block 뒤에 spatial·temporal head를 붙여 프레임 품질과 시간 일관성을 평가하며, 이 head들과 discriminator 계산은 추론에 남지 않는다.
-
-**Method 근거:** [§3.2–3.3, Fig. 2](https://arxiv.org/html/2406.04324#S3)
-
-## 4. 자기회귀·스트리밍 생성
-
-**앞 frame/chunk를 완성 → 과거 문맥의 KV 저장 → 다음 frame/chunk 생성**을 반복한다. 과거 문맥의 KV를 재사용하는 것은 1번의 denoising step 간 출력 재사용과 다르다. 앞부분을 먼저 표시할 수 있지만, 순차 생성 자체가 전체 연산량 감소를 보장하지는 않는다.
-
-| 소분류 · 구분 기준 | 논문 | Training-free | 외부 모델 사용 | 비디오 모델 학습 | 효율화 위치 | 효율화 방법 |
-|---|---|---|---|---|---|---|
-| **Chunk별 few-step**<br>각 chunk를 denoise하고 과거 KV 재사용 | [CVPR'25](https://openaccess.thecvf.com/content/CVPR2025/papers/Yin_From_Slow_Bidirectional_to_Fast_Autoregressive_Video_Diffusion_Models_CVPR_2025_paper.pdf) **[CausVid (2412)](https://arxiv.org/abs/2412.07772)** | X | O — 학습: teacher·fake-score | O | 현재 chunk denoiser·과거 KV | causal·소수 step 증류 + 완성된 chunk의 KV 재사용 |
-|  | [NeurIPS'25](https://proceedings.neurips.cc/paper_files/paper/2025/hash/f4823f831af67a3ef15e41a85434422a-Abstract-Conference.html) **[Self Forcing (2506)](https://arxiv.org/abs/2506.08009)** | X | O — 학습: teacher·fake-score 또는 GAN discriminator | O | few-step causal 생성 + rolling history KV | 자기 rollout 기반 few-step 학습 + rolling KV cache |
-|  | (x) **[Causal-rCM (2606)](https://arxiv.org/abs/2606.25473)** | X | O — 학습: teacher·fake-score | O | 현재 chunk denoiser·과거 KV | causal 적응 → consistency 증류 → self-forcing DMD |
-| **Frame별 1회 생성**<br>다음 latent frame 생성·clean 입력 재활용 | [NeurIPS'25](https://proceedings.neurips.cc/paper_files/paper/2025/file/3a9468a918fc65dc9ce7b7bd99f4f0ef-Paper-Conference.pdf) **[AAPT (2506)](https://arxiv.org/abs/2506.09350)** | X | O — 학습: teacher·discriminator | O | 다음 latent frame 생성·clean context 재평가 | 다음 frame을 1회 생성 + 이전 clean 입력 재활용·제한 KV |
-
-### CausVid
-
-- **효율화 위치:** clip 전체의 양방향 denoising → chunk별 causal denoising, history KV 재계산
-
-- **기존 계산 → 대체 방식:** 전체 clip을 함께 denoise한다 → 현재 chunk만 4-step 생성하고 이전에 **완성된 clean chunk의 K/V**를 모든 현재 step에서 읽는다. 현재 noisy chunk의 Q/K/V는 매 step 새로 계산하며, 완료 후에는 $G(x_0,0)$를 **한 번 더 forward**하여 그 clean chunk의 KV를 history에 추가하므로, 4 denoising step이 총 4회 forward라는 뜻은 아니다.
-
-- **판단 기준·학습/준비:** Bidirectional teacher의 ODE-pair regression으로 causal student를 초기화한 뒤 asymmetric DMD로 증류한다. 학습에서는 데이터 chunk에 서로 다른 noise level을 주는 diffusion-forcing 구성을 사용하며, Self Forcing처럼 자신의 순차 생성 history를 그대로 rollout하여 학습하는 구성과 구별된다.
-
-**Method 근거:** [§4.1–4.4, Algorithm 2; §5 설정](https://arxiv.org/html/2412.07772#S4)
-
-### Self Forcing
-
-- **효율화 위치:** few-step causal 생성의 history KV; 긴 video의 sliding-window 중복 계산
-
-- **기존 계산 → 대체 방식:** 현재 frame/chunk만 소수 step으로 생성하고 완료된 clean 출력에서 KV를 갱신한다. 긴 video에서는 window를 옮길 때 겹치는 과거 frame들의 KV를 다시 만들던 계산을, 가장 오래된 항목만 버리고 새 항목을 추가하는 rolling KV cache로 바꾼다; 현재 noisy chunk를 step 간 그대로 cache하는 것은 아니다.
-
-- **판단 기준·학습/준비:** 핵심 학습 변경은 clean/noised 정답 history 대신 **학생 자신의 순차 생성 결과**를 조건으로 rollout하고 전체 video에 DMD/SiD/GAN 계열 loss를 적용하는 것이다. 학습 메모리를 줄이려고 선택된 마지막 denoising 평가만 역전파하고 이전 KV gradient를 끊으며, 이 self-rollout은 품질·exposure-bias 개선이지 별도의 step 생략 규칙은 아니다.
-
-**Method 근거:** [§3.2–3.4, Algorithms 1–2](https://arxiv.org/html/2506.08009#S3)
-
-### Causal-rCM
-
-- **효율화 위치:** few-step autoregressive denoising; 학습 시 clean-context/noisy-target 처리
-
-- **기존 계산 → 대체 방식:** 전체 clip의 양방향 반복 denoising을 현재 chunk의 few-step causal 생성으로 바꾸고, 이전 생성 chunk의 KV를 조건으로 재사용한다. TF 학습에서는 clean history와 noisy target을 한 sequence에 묶어 특수 attention mask로 한 번에 처리하고 noisy 부분에만 loss를 주는데, 이것은 **학습 forward의 구성**이며 추론에서 두 video를 계속 생성하는 방식이 아니다.
-
-- **판단 기준·학습/준비:** **TF causal adaptation → TF consistency distillation → self-forcing DMD refinement**를 순서대로 수행한다. TF-CM은 동일 clean history를 보는 causal teacher를 쓰고 SF-DMD는 자신의 rollout에 bidirectional teacher/fake-score를 쓰므로, CM+DMD를 동시 최적화하는 원래 rCM과 구별된다.
-
-**Method 근거:** [§3.1–3.1.2, Fig. 4, Eqs. 8–11](https://arxiv.org/html/2606.25473#S3)
-
-### AAPT
-
-- **효율화 위치:** per-latent-frame 생성; clean-context 재평가; 제한된 history attention
-
-- **기존 계산 → 대체 방식:** Bidirectional video DiT를 block-causal generator로 바꾸고, **직전 clean latent frame을 새 noise·control과 channel 방향으로 concat**하여 다음 latent frame 전체를 한 번에 출력한다. 이 input recycling 때문에 one-step diffusion forcing의 noisy-frame 생성 후 clean-frame KV용 추가 forward가 필요 없으며, 각 생성 pass의 과거 KV를 재사용하고 최근 N frame+첫 frame+text로 attention 범위를 제한한다.
-
-- **판단 기준·학습/준비:** Diffusion adaptation → consistency distillation 초기화 → 실제 생성 결과를 다시 입력하는 student-forcing adversarial training의 세 단계다. Cache는 이 recycled-input pass에서 얻은 상태이며, CausVid의 별도 clean-pass cache와 동일한 구성으로 설명하면 안 된다.
-
-**Method 근거:** [§2.1–2.2, Figs. 1–2](https://arxiv.org/html/2506.09350#S2)
-
-## 5. 저정밀 연산·양자화
-
-**계산·저장에 사용하는 비트 수**를 줄인다. 같은 호출 횟수·연결 구조에서도 가속될 수 있으며, 실제 속도는 저정밀 연산을 지원하는 kernel과 하드웨어에 달려 있다.
-
-| 소분류 · 구분 기준 | 논문 | Training-free | 외부 모델 사용 | 비디오 모델 학습 | 효율화 위치 | 효율화 방법 |
-|---|---|---|---|---|---|---|
-| **모델 양자화**<br>가중치·activation 저비트화와 오차 보정 | [ICLR'25](https://proceedings.iclr.cc/paper_files/paper/2025/hash/a4a1ee071ce0fe63b83bce507c9dc4d7-Abstract-Conference.html) **[ViDiT-Q (2406)](https://arxiv.org/abs/2406.02540)** | O (보정·검색) | W4A8 탐색 시 O — 준비: CLIP·DOVER·RAFT | X | projection·FFN 등 linear layer의 정밀도 | linear 저비트화 + outlier 분산·민감 구간 정밀도 보존 |
-|  | [ACM MM'24](https://arxiv.org/abs/2407.11585) **[QVD (2407)](https://arxiv.org/abs/2407.11585)** | O (보정·검색) | X | X | UNet 양자화, 특히 denoising timestep feature | timestep feature의 log 양자화 + channel 범위 보정 |
-|  | [ICML'25](https://proceedings.mlr.press/v267/feng25q.html) **[Q-VDiT (2505)](https://arxiv.org/abs/2505.22167)** | X (보정학습) | O — 보정: 원본 FP teacher | 보정만 (quantizer·TQE) | linear 양자화 + 작은 residual 오차 보정 | linear 저비트화 + rank-1 오차 보정·frame 관계 증류 |
-| **Attention kernel**<br>QK·PV 행렬곱을 저정밀로 실행 | [ICML'25](https://proceedings.mlr.press/v267/zhang25ae.html) **[SageAttention2 (2411)](https://arxiv.org/abs/2411.10958)** | O | X | X | attention 내부 QK·PV 행렬곱의 정밀도 | QK는 INT4, PV는 FP8로 계산하고 outlier·누산 오차 보정 |
-
-### ViDiT-Q
-
-- **효율화 위치:** DiT projection·FFN 등의 **linear layer** weight/activation 정밀도
-
-- **기존 계산 → 대체 방식:** FP linear matmul을 channel-wise quantized weight와 **매 forward의 token별 min/max로 scale을 구하는 activation quantization**으로 대체한다. Channel outlier는 고정 scaling 후 rotation으로 분산시키고, 낮은 bit에서 민감한 layer·denoising 구간은 높은 precision을 배정한다; softmax attention의 $QK^\top$, $PV$ matmul 자체를 양자화하는 SageAttention과 대상이 다르다.
-
-- **판단 기준·학습/준비:** 기본 모델을 재학습하는 방식은 아니지만 scaling·mixed-precision 설정에 통계와 sensitivity 분석이 필요하다. Token/frame/step 개수는 유지하며, 실제 저비트 linear kernel로 각 denoiser 평가의 저장·전송·행렬곱 비용을 줄인다.
-
-**Method 근거:** [§4.1–4.3; Appendix A.1, E.2](https://arxiv.org/html/2406.02540v3#S4)
-
-**분류 보충:** W4A8 mixed-precision 탐색은 CLIP·DOVER·RAFT 기반 점수를 실제 bit 배정의 기준으로 사용하므로, 이 설정은 준비 단계의 외부 모델 사용으로 표시했다. Backbone이나 별도 보정 모듈을 gradient로 학습하지는 않는다. [§4.3·§5.1·Appendix E.3](https://arxiv.org/html/2406.02540v3#S4.SS3)
-
-### QVD
-
-- **효율화 위치:** UNet 기반 VDM의 weight/activation 양자화; denoising-timestep embedding 보존
-
-- **기존 계산 → 대체 방식:** Weight와 activation을 저비트화하되, ResBlock에 주입되는 **denoising timestep feature**는 작은 값들이 uniform quantizer에서 한 값으로 뭉개지므로 shift를 둔 log quantizer로 바꾼다. Attention 뒤 activation의 서로 다른 channel 범위는 SCRI scaling으로 맞추고 이를 LayerNorm·후속 linear/conv에 동치 변환으로 접어 넣어 추론 시 별도 scaling 비용을 없앤다.
-
-- **판단 기준·학습/준비:** PTQ calibration으로 timestep 구별도+MSE를 이용해 log quantizer의 scale/shift를 찾고, block-output MSE로 SCRI를 탐색한다. 여기서 temporal feature는 **video frame의 time axis가 아니라 diffusion noise timestep embedding**이며, frame/denoising step을 버리거나 재사용하는 방법은 아니다.
-
-**Method 근거:** [§3.3; §4.1–4.2, Eqs. 11–15](https://arxiv.org/html/2407.11585v2#S4)
-
-### Q-VDiT
-
-- **효율화 위치:** video DiT의 linear weight/activation; 양자화 오차 보정
-
-- **기존 계산 → 대체 방식:** FP linear $XW^\top$를 quantized activation·weight의 matmul로 바꾸되, 출력에 작은 rank-1 residual을 더한다. TQE는 quantized 입력에 frame별 token scaling $\mathcal M_i$를 적용한 뒤 두 벡터 $\alpha,\beta$로 residual을 계산하여, 모든 weight를 고정밀로 되돌리지 않고 token·feature 차원의 오차를 보정한다.
-
-- **판단 기준·학습/준비:** Weight channel-wise·activation dynamic token-wise quantization을 사용하며, post-training calibration에서 quantizer와 TQE 파라미터를 최적화한다. TMD는 단순 출력 MSE에 frame 간 관계분포의 KL loss를 더하는 **학습 지도**이고, sampling step 단축이나 runtime frame matching 계산은 아니다.
-
-**Method 근거:** [§3.2–3.3, Eqs. 7–15; Appendix B](https://arxiv.org/html/2505.22167v1#S3)
-
-### SageAttention2
-
-- **효율화 위치:** attention 내부의 $QK^\top$, softmax 후 $PV$ 행렬곱
-
-- **기존 계산 → 대체 방식:** Dense attention에서 FP16/BF16으로 수행하던 두 matmul을, **Q/K는 per-thread INT4, P/V는 FP8** 연산으로 대체한다. Q/K의 token 방향 평균을 제거해 outlier를 줄인 뒤 필요한 score 보정항을 다시 더하고, PV에는 두 단계 누산을 사용하여 저정밀 오차를 줄인다; token 사이 연결을 sparse하게 지우거나 이전 step attention을 재사용하지 않는다.
-
-- **판단 기준·학습/준비:** 사전학습 가중치의 재학습 없이 activation에서 online scale을 계산하는 kernel 교체 방식이다. 낮은 bit Tensor Core의 처리량을 활용하는 방법이므로 모델·GPU·sequence 길이에 따른 실제 latency와 kernel 지원을 구분해 보아야 한다.
-
-**Method 근거:** [§3.1–3.4, Fig. 3](https://arxiv.org/html/2411.10958#S3)
-
-## 6. 모델·latent 크기 축소
-
-3번은 **몇 번 호출하는가**, 이 절은 **한 번 호출할 때 얼마나 큰 모델·표현을 처리하는가**를 바꾼다. 증류를 쓰더라도 작은 모델의 품질 회복이 목적이면 여기에 분류했다.
-
-| 소분류 · 구분 기준 | 논문 | Training-free | 외부 모델 사용 | 비디오 모델 학습 | 효율화 위치 | 효율화 방법 |
-|---|---|---|---|---|---|---|
-| **모델 축소**<br>신경망 블록·channel 제거 | [ACM MM'25](https://sites.google.com/site/yimingwu0/home) **[VDMini (2411)](https://arxiv.org/abs/2411.18375)** | X | O — 학습: teacher·discriminator; T2V는 reward도 사용 | O (생성기·VAE) | denoiser 블록 수 + VAE decoder 구조 | 덜 중요한 블록·VAE channel 제거 후 feature·motion 증류 |
-| **Latent 축소**<br>영상 압축률·autoencoder 구조 변경 | (x) **[H3AE (2504)](https://arxiv.org/abs/2504.10567)** | X | X (기본 방법) | O (AE·latent용 DiT) | 시공간 latent 압축률 + autoencoder 연산 | latent 시공간 압축률 확대 + 저비용 AE 구조 |
-
-### VDMini
-
-- **효율화 위치:** denoiser의 block 수; VAE decoder의 layer/channel 수
-
-- **기존 계산 → 대체 방식:** 원래 UNet의 모든 ResBlock–AttentionBlock 쌍을 매 step 실행한다 → block을 identity/단일 convolution으로 바꿔 중요도를 평가한 뒤 덜 중요한 block을 실제 구조에서 제거한다. 대표 SF-V 설정은 움직임에 민감한 부분을 보존하면서 down/up 경로와 가운데 block을 줄인다. SF-V의 VAE decoder에도 layer·channel pruning을 적용하므로, denoiser 한 번의 실행 비용뿐 아니라 마지막 영상 복원 비용도 줄어든다.
-
-- **판단 기준·학습/준비:** Pruned student를 원래 teacher의 frame별 중간 feature에 맞추는 ICD, multi-frame adversarial loss, 원래 task loss로 재학습한다. 기존 one/few-step 모델에도 적용되는 **한 번의 forward를 작게 만드는** 방식이며, 제시한 block 선택은 SF-V UNet 설정으로 DiT에 그대로 일반화하지 않는다.
-
-**Method 근거:** [§3.2–3.3, Figs. 1–2](https://arxiv.org/html/2411.18375#S3)
-
-### H3AE
-
-- **효율화 위치:** video latent의 시공간 token 수; VAE encoder/decoder
-
-- **기존 계산 → 대체 방식:** 시간·높이·너비를 각각 $4\times8\times8$로 줄이는 압축 대신 $8\times32\times32$로 줄인다. 같은 해상도·길이의 영상에서 latent 위치 수가 이 비교 기준의 1/32이 되므로, 이후 DiT의 **매 denoising step**이 처리할 token 수가 줄어든다. Autoencoder 자체는 고해상도 단계에 frame별 Conv2D를 쓰고, 낮은 해상도 단계에 causal Conv3D를 배치한다. Attention은 가장 압축된 bottleneck에 넣고, decoder는 PixelShuffle로 공간 크기를 복원하여 복원 연산도 효율화한다.
-
-- **판단 기준·학습/준비:** 새 AE를 학습하고 그 latent 공간에 맞는 denoiser를 학습·적용해야 한다. Latent-consistency loss는 복원 video를 재인코딩한 posterior와 원본 posterior를 맞추는 **AE 학습 loss**로, VideoLCM식 denoising-step consistency distillation이 아니다.
-
-**Method 근거:** [§3.1–3.3, Fig. 2](https://arxiv.org/html/2504.10567#S3)
-
-**서지 근거:** [저자 홈페이지의 Preprint 표기](https://wuyushuwys.github.io/)
-
-## 7. 다중 GPU 실행
-
-**계산을 여러 GPU로 나누고 통신과 계산을 겹쳐 지연시간을 줄인다.** 총 연산량·GPU 사용량 감소와는 구분한다. xDiT의 PipeFusion에는 이전 step activation을 활용하는 근사도 포함되지만, 주된 기여는 여러 병렬화 방식의 구성이다.
-
-| 논문 | Training-free | 외부 모델 사용 | 비디오 모델 학습 | 효율화 위치 | 효율화 방법 |
-|---|---|---|---|---|---|
-| (x) **[xDiT (2411)](https://arxiv.org/abs/2411.01738)** | O | X | X | token·layer·CFG 분기의 GPU 배치·통신 | token·layer·CFG 분기를 다중 GPU로 분할, 통신·계산 중첩 |
-
-### xDiT
-
-- **효율화 위치:** denoiser의 token·layer·CFG branch를 여러 GPU에 배치; 통신 대기
-
-- **기존 계산 → 대체 방식:** 한 GPU가 모든 token/layer와 CFG 두 branch를 계산한다 → sequence parallel은 token을 나누고 Ulysses all-to-all로 head를 분배하거나 Ring으로 KV block을 교환하며, CFG 두 branch도 GPU group에 나눠 실행 후 합친다. PipeFusion은 연속 layer와 latent patch를 동시에 분할하여 pipeline을 만들고, 아직 도착하지 않은 patch context에는 이전 denoising step의 activation을 사용하여 통신과 계산을 겹친다.
-
-- **판단 기준·학습/준비:** 모델 재학습 없이 병렬도를 hardware topology에 맞춰 구성한다. SP·CFG 병렬화는 주로 더 많은 GPU로 같은 일을 나눠 latency를 줄이므로 전체 FLOPs 감소와 같지 않으며, PipeFusion에는 인접 step activation의 근사가 들어간다.
-
-**Method 근거:** [§4.1.1–4.2; §5.1](https://arxiv.org/html/2411.01738#S4)
-
-## 8. 여러 효율화 기법의 결합
-
-**서로 다른 계산 위치를 함께 줄이는 설계**를 별도로 모았다. 결합하는 축을 구분해 읽어야 “캐싱” 또는 “증류” 하나로 설명할 때 생기는 혼동을 피할 수 있다.
-
-| 소분류 · 구분 기준 | 논문                                                                                                                                                                                                                                      | Training-free | 외부 모델 사용                                               | 비디오 모델 학습      | 효율화 위치                                        | 효율화 방법                                            |
-|---| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- | ------------------------------------------------------ | -------------- | --------------------------------------------- | ------------------------------------------------- |
-| **Attention 복합 가속**<br>공간·step·CFG 중복을 함께 축소 | [NeurIPS'24](https://proceedings.neurips.cc/paper_files/paper/2024/file/0267925e3c276e79189251585b4100bf-Paper-Conference.pdf) **[DiTFastAttn (2406)](https://arxiv.org/abs/2406.08552)**                                               | O (검색)        | X                                                      | X              | attention의 공간·step·CFG 분기 중복                  | window attention + 잔차 보상·step/CFG 간 출력 재사용        |
-| **호출 수 + 호출당 비용**<br>few-step + 희소 attention; Turbo는 양자화도 결합 | [ICML'25 WS](https://haozhang.ai/publication/) **[Efficient-vDiT (2502)](https://arxiv.org/abs/2502.06155)**                                                                                                                            | X             | O — 학습: dense teacher                                  | O              | sampling step 수 + frame 간 Q–K 연결              | 소수 step 증류 + frame 연결 희소화·재증류                     |
-|  | (x) **[TurboDiffusion (2512)](https://arxiv.org/abs/2512.16093)** | X | O — 학습: rCM teacher·fake-score | O | sampling step + sparse attention + 저정밀 kernel | rCM 소수 step + sparse/linear attention + 저정밀 kernel |
-
-### DiTFastAttn
-
-- **효율화 위치:** **attention 연산 내부, denoising step 사이, CFG 두 branch 사이.**
-
-- **기존 계산 → 대체 방식:** 매 step의 full attention을 세 방식으로 줄인다. **WA-RS**는 기준 step에서 `full attention 출력 − window attention 출력`을 저장한 뒤, 이후에는 현재 window attention만 새로 계산하고 저장한 차이를 더한다. **AST**는 선택된 layer의 attention 출력 전체를 앞선 step에서 가져오고, **ASC**는 conditional branch의 attention 출력을 unconditional branch에 재사용한다. 이는 attention을 대체하는 것으로 MLP와 diffusion step 전체를 삭제하는 것은 아니다.
-
-- **판단 기준·학습/준비:** 학습 없이 calibration에서 layer·step별 후보 조합을 시험한다. 압축 전후 모델 출력 오차가 임계값 아래인 후보 중 계산을 가장 많이 줄이는 것을 greedy하게 선택하며, 허용되지 않는 위치는 full attention을 유지한다. WA-RS에는 residual 갱신 step이 필요하다.
-
-**Method 근거:** [본문 §3.2–3.5, Eq.1–2, Algorithm 1](https://arxiv.org/html/2406.08552v2)
-
 ### Efficient-vDiT
 
 - **효율화 위치:** **denoiser 호출 횟수와 호출당 3D attention의 frame 연결.**
@@ -616,17 +379,7 @@
 
 **Method 근거:** [본문 §3.1–3.4, Algorithm 1, Eq.2–4](https://arxiv.org/html/2502.06155v2)
 
-### TurboDiffusion
-
-- **효율화 위치:** sampling 횟수 + attention 연산량/정밀도 + linear 정밀도
-
-- **기존 계산 → 대체 방식:** 기존 100-step denoising을 rCM으로 3–4-step으로 줄이고, full attention을 중요 block의 정확한 sparse attention과 작은 weight의 linear 근사를 합치는 SLA로 교체한 뒤 SageAttention2++ 기반 SageSLA 저정밀 kernel로 실행한다. 별도로 linear layer weight와 activation은 **128×128 block별 INT8**로 양자화하여 INT8 Tensor Core matmul로 바꾸고 LayerNorm/RMSNorm kernel도 최적화하므로, 여러 서로 다른 효율화의 조합이다.
-
-- **판단 기준·학습/준비:** SLA에 적응하는 fine-tuning과 rCM distillation을 따로 수행한 다음 두 parameter update를 병합하고 추론용 kernel·양자화를 적용한다. 따라서 training-free 단일 cache 기법이 아니며, 논문에서 보고한 주요 generation latency는 text encoding과 VAE decoding을 제외한 범위다.
-
-**Method 근거:** [§1.1–1.3; §2.1–2.2](https://arxiv.org/html/2512.16093#S1) · [SLA §4](https://arxiv.org/html/2509.24006#S4)
-
-## 9. 여러 후보의 탐색 비용 축소
+## 3. 여러 후보의 탐색 비용 축소
 
 **여러 seed 후보를 생성·평가·선택하는 전체 예산**을 줄인다. CachedSearch는 각 후보 안에서 캐싱하지만 후보들끼리 feature를 공유하지는 않는다. 한 영상의 생성 비용과 최종 후보 선택까지의 비용을 구분한다.
 
@@ -648,6 +401,26 @@
 
 **서지 근거:** [저자 프로젝트](https://shreshthsaini.github.io/CachedSearch/) · [저장소](https://github.com/shreshthsaini/CachedSearch)
 
+## 4. 기타 생성기 가속 — 배경
+
+효율화 자체를 다루지만 **계산 재사용·선택적 수정과 개입 방식이 다른 연구**는 핵심 정보만 남겼다. 소수 step 생성은 호출 횟수, 양자화·모델/latent 축소는 호출당 비용을 줄이며, TurboDiffusion은 이들을 결합한다.
+
+| 소분류 · 구분 기준 | 논문 | Training-free | 외부 모델 사용 | 비디오 모델 학습 | 효율화 위치 | 효율화 방법 |
+|---|---|---|---|---|---|---|
+| **소수 step 생성**<br>denoiser 호출 수 축소 | (x) **[VideoLCM (2312)](https://arxiv.org/abs/2312.09109)** | X | O — 학습: diffusion teacher·EMA target | O | denoiser 호출 수·CFG 분기 | consistency 증류로 denoiser 호출 수·CFG 이중 평가 축소 |
+|  | [SIGGRAPH Asia'24 TC](https://github.com/G-U-N/AnimateLCM) **[AnimateLCM (2402)](https://arxiv.org/abs/2402.00769)** | X | O — 학습: image/video teacher | O | 공간·motion 모듈을 포함한 denoiser 호출 수 | 공간·motion consistency를 분리 학습해 소수 step 생성 |
+|  | [NeurIPS'24](https://papers.nips.cc/paper/2024/file/8a57aa8e8b57e64a42e95f7dceb0adb9-Paper-Conference.pdf) **[T2V-Turbo (2405)](https://arxiv.org/abs/2405.18750)** | X | O — 학습: teacher·image/video reward | O (LoRA) | denoiser 호출 수 | reward로 품질을 보완한 consistency 증류 |
+|  | [ICLR'25](https://proceedings.iclr.cc/paper_files/paper/2025/file/e68af7d8a44bc1964f6be4de464e38f9-Paper-Conference.pdf) **[T2V-Turbo-v2 (2410)](https://arxiv.org/abs/2410.05677)** | X | O — 학습: teacher·image/video reward | O | denoiser 호출 수·motion guidance | motion guidance와 reward를 소수 step student에 증류 |
+|  | [ICLR'26](https://proceedings.iclr.cc/paper_files/paper/2026/hash/0534abc9e6db91683d82186ef0d68202-Abstract-Conference.html) **[rCM (2510)](https://arxiv.org/abs/2510.08431)** | X | O — 학습: teacher·fake-score | O | denoiser 호출 수 | continuous-time consistency + DMD 정규화로 1–4회 생성 |
+|  | [NeurIPS'24](https://proceedings.neurips.cc/paper_files/paper/2024/file/bb80772833b5e7ce85321a4fb50a66e7-Paper-Conference.pdf) **[SF-V (2406)](https://arxiv.org/abs/2406.04324)** | X | O — 학습: discriminator | O | 전체 clip 생성에 필요한 denoiser 호출을 1회로 | adversarial·reconstruction 학습으로 전체 clip을 1회 생성 |
+| **양자화**<br>연산·저장 정밀도 축소 | [ICLR'25](https://proceedings.iclr.cc/paper_files/paper/2025/hash/a4a1ee071ce0fe63b83bce507c9dc4d7-Abstract-Conference.html) **[ViDiT-Q (2406)](https://arxiv.org/abs/2406.02540)** | O (보정·검색) | W4A8 탐색 시 O — 준비: CLIP·DOVER·RAFT | X | projection·FFN 등 linear layer의 정밀도 | linear 저비트화 + outlier 분산·민감 구간 정밀도 보존 |
+|  | [ACM MM'24](https://arxiv.org/abs/2407.11585) **[QVD (2407)](https://arxiv.org/abs/2407.11585)** | O (보정·검색) | X | X | UNet 양자화, 특히 denoising timestep feature | timestep feature의 log 양자화 + channel 범위 보정 |
+|  | [ICML'25](https://proceedings.mlr.press/v267/feng25q.html) **[Q-VDiT (2505)](https://arxiv.org/abs/2505.22167)** | X (보정학습) | O — 보정: 원본 FP teacher | 보정만 (quantizer·TQE) | linear 양자화 + 작은 residual 오차 보정 | linear 저비트화 + rank-1 오차 보정·frame 관계 증류 |
+|  | [ICML'25](https://proceedings.mlr.press/v267/zhang25ae.html) **[SageAttention2 (2411)](https://arxiv.org/abs/2411.10958)** | O | X | X | attention 내부 QK·PV 행렬곱의 정밀도 | QK는 INT4, PV는 FP8로 계산하고 outlier·누산 오차 보정 |
+| **모델·latent 축소**<br>신경망·영상 표현 크기 축소 | [ACM MM'25](https://sites.google.com/site/yimingwu0/home) **[VDMini (2411)](https://arxiv.org/abs/2411.18375)** | X | O — 학습: teacher·discriminator; T2V는 reward도 사용 | O (생성기·VAE) | denoiser 블록 수 + VAE decoder 구조 | 덜 중요한 블록·VAE channel 제거 후 feature·motion 증류 |
+|  | (x) **[H3AE (2504)](https://arxiv.org/abs/2504.10567)** | X | X (기본 방법) | O (AE·latent용 DiT) | 시공간 latent 압축률 + autoencoder 연산 | latent 시공간 압축률 확대 + 저비용 AE 구조 |
+| **복합 가속**<br>소수 step·희소 attention·양자화 결합 | (x) **[TurboDiffusion (2512)](https://arxiv.org/abs/2512.16093)** | X | O — 학습: rCM teacher·fake-score | O | sampling step + sparse attention + 저정밀 kernel | rCM 소수 step + sparse/linear attention + 저정밀 kernel |
+
 ## 용어 메모
 
 - **Latent / token:** latent는 영상을 압축한 내부 표현이고, token은 그 표현을 시공간 조각으로 나눠 신경망에 넣은 단위다. token 수·계산을 줄인다고 출력 프레임을 반드시 삭제하는 것은 아니다.
@@ -655,7 +428,7 @@
 - **Transformer 블록 / attention 타일:** Transformer 블록은 attention·MLP 등을 포함한 신경망의 한 층 묶음이다. attention 타일은 큰 Q–K 행렬에서 GPU가 묶어 계산하는 작은 사각 구간이다. 두 ‘블록’을 구분해야 어떤 계산을 생략하는지 알 수 있다.
 - **Q·K·V / attention head:** Q는 정보를 찾는 기준, K는 다른 토큰과의 대응을 비교할 기준, V는 섞어 가져올 내용이다. Head는 서로 다른 Q·K·V 투영으로 관계를 계산하는 단위다.
 - **MLP:** 각 토큰의 특징을 선형층과 비선형 함수로 변환하는 부분이다. attention 연결만 희소화하는 방법은 MLP 비용까지 자동으로 없애지는 않는다.
-- **CFG / KV cache:** CFG는 조건부·무조건부(또는 negative 조건) 예측을 조합해 조건을 따르도록 유도하는 방식이다. 자기회귀 모델의 KV cache는 이미 처리한 과거 문맥의 K·V를 저장해 다음 청크에서 다시 만드는 일을 줄인다.
+- **CFG:** 조건부·무조건부(또는 negative 조건) 예측을 조합해 조건을 따르도록 유도하는 방식이다.
 - **Calibration / profiling:** 소규모 입력으로 값의 분포·오차·중요도 등을 미리 측정하는 과정이다. 통계만 저장할 수도 있고, 양자화 파라미터를 최적화할 수도 있다. ‘모델 재학습 없음’과 ‘사전 준비 없음’은 다르다.
 - **Anchor / trajectory:** anchor는 신경망을 실제 계산해 cache·예측의 기준으로 삼는 step이다. trajectory는 denoising을 진행하며 latent나 feature 값이 이동하는 경로다.
 - **Teacher / student:** teacher는 학습 신호를 주는 기존 모델, student는 실제 추론에 쓸 새 모델이다. 증류 논문에서는 teacher가 제공하는 목표와 student의 추론 절차를 나눠 읽어야 한다.
@@ -672,5 +445,4 @@
 
 - **HiCache·TGATE:** 초기 arXiv 제목과 출판 제목이 달라 최신 제목을 사용했다. 날짜는 같은 arXiv ID의 v1을 유지했다.
 - **Efficient-vDiT:** 확인한 채택은 **ICML 2025 ES-FoMo 워크숍**이다. 홈페이지의 축약 표기나 익명 ICLR 제출본을 본회의 채택으로 해석하지 않았다. [저자 publication list](https://haozhang.ai/publication/)
-- **xDiT:** 원 논문의 설명과 현재 저장소의 모델별 지원은 다를 수 있다. 별도 PipeFusion 논문의 NeurIPS 채택을 xDiT의 accept로 옮기지 않았다. [공식 저장소](https://github.com/xdit-project/xDiT)
 - **TurboDiffusion:** 구성 요소인 SageAttention 계열의 학회 정보와 TurboDiffusion 자체의 accept는 구분했다. [공식 저장소](https://github.com/thu-ml/TurboDiffusion)
